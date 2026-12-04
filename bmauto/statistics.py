@@ -4,7 +4,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from .core import Store
+from .core import PLAN_METRICS, Store
 from .oauth import ProjectGoogle
 from .oauth_server import connections_from_env
 from .postmypost import Postmypost, remote_publication
@@ -12,18 +12,12 @@ from .postmypost import Postmypost, remote_publication
 MOSCOW = ZoneInfo("Europe/Moscow")
 HOUR = 60 * 60
 DAY = 24 * HOUR
-METRICS = {
-    "Просмотры": ("views", "views_count"),
-    "Лайки": ("likes", "likes_count"),
-    "Комментарии": ("comments", "comments_count"),
-    "Репосты": ("reposts", "shares", "reposts_count", "shares_count"),
-}
 
 
 def publication_metrics(data):
     return {label: next((int(value) for key in keys if type(value := data.get(key)) in (int, float)
                          and 0 <= value <= 2**53 and value == int(value)), None)
-            for label, keys in METRICS.items()}
+            for label, keys in PLAN_METRICS.items()}
 
 
 def refresh_statistics(store, google, admins, now, client_factory=Postmypost):

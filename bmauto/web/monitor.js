@@ -19,7 +19,7 @@
       }
       if (!response.ok) throw new Error('unavailable');
       const next = new DOMParser().parseFromString(await response.text(), 'text/html');
-      const ids = ['project-tabs', 'project-title', 'plan-rows', 'update-status', 'month-title', 'month-tabs'];
+      const ids = ['project-tabs', 'project-title', 'plan-table', 'update-status', 'month-title', 'month-tabs'];
       const elements = ids.map(id => next.getElementById(id));
       if (elements.some(element => !element)) throw new Error('invalid response');
       const projectScroll = document.getElementById('project-tabs').scrollLeft;

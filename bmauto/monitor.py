@@ -11,7 +11,7 @@ from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from .calendar import MONTHS
-from .core import DEFAULT_COLUMNS, parse_date, table_layout, plan_columns, row_content, time_sort_key
+from .core import DEFAULT_COLUMNS, PLAN_METRICS, parse_date, table_layout, plan_columns, row_content, time_sort_key
 from .google import Google
 from .statuses import APPROVED, NO_PUBLICATION, NOT_PLANNED, PLANNED, PUBLISHED, PLAN_READY, PLAN_REVIEW, PLAN_CHANGES
 
@@ -21,6 +21,8 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 STATUS_CLASS = {APPROVED: "approved", PLANNED: "planned", PUBLISHED: "published",
                 NO_PUBLICATION: "empty", NOT_PLANNED: "missed", PLAN_READY: "approved",
                 PLAN_REVIEW: "planned", PLAN_CHANGES: "missed"}
+PLAN_HEADINGS = ("Дата", "День", "Время", "Площадка", "Формат", "Тема", "Статус", "Материалы",
+                 "Готовая публикация", "Комментарий", *PLAN_METRICS)
 
 
 class MonitorNotFound(Exception):
@@ -69,7 +71,7 @@ def monitor_rows(values, project, today=None):
             day = parse_date(cells[date_index].strip())
         except ValueError:
             continue
-        if day < today:
+        if not columns and day < today:
             continue
         assignment, link = row_content(cells, headers, project)
         status = cells[columns["статус"] if columns else 0].strip()
@@ -79,9 +81,15 @@ def monitor_rows(values, project, today=None):
                 hint = "Подготовить материалы"
             elif status in (PLANNED, PLAN_REVIEW):
                 hint = "Ожидает согласования"
-        rows.append({"row": number, "date": day.isoformat(), "date_label": day.strftime("%d.%m.%Y"),
-                     "weekday": cells[weekday_index], "time": cells[time_index].strip() if time_index is not None else "", "assignment": assignment, "materials": link,
-                     "status": status, "tone": STATUS_CLASS.get(status, "neutral"), "hint": hint})
+        item = {"row": number, "date": day.isoformat(), "date_label": day.strftime("%d.%m.%Y"),
+                "weekday": cells[weekday_index], "time": cells[time_index].strip() if time_index is not None else "",
+                "assignment": assignment, "materials": link, "status": status,
+                "tone": STATUS_CLASS.get(status, "neutral"), "hint": hint}
+        if columns:
+            fields = {label: cells[index] for label, index in columns.items()}
+            item.update(platform=fields["площадка"], format=fields["формат"], source_materials=fields["материалы"],
+                        comment=fields.get("комментарий", ""), metrics=[fields.get(label.casefold(), "") for label in PLAN_METRICS])
+        rows.append(item)
     return sorted(rows, key=lambda item: (item["date"], time_sort_key(item["time"]), item["row"]))
 
 
@@ -133,9 +141,11 @@ class MonitorService:
                     if sheet is None:
                         raise MonitorNotFound()
                 source = {**project, "_sheet_id": sheet["sheetId"], "worksheet": sheet["title"]}
-                rows = monitor_rows(google.rows(source), project)
+                values = google.rows(source)
+                rows = monitor_rows(values, project)
+                plan = bool(plan_columns(table_layout(values, project)[1])) if values else sheet["title"].strip().casefold() == "план"
                 data = {"name": project["name"], "sheets": sheets, "sheet_id": sheet["sheetId"],
-                        "month": sheet["title"].strip(), "rows": rows, "message": "",
+                        "month": sheet["title"].strip(), "rows": rows, "message": "", "plan": plan,
                         "updated": datetime.now(ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y, %H:%M")}
             except MonitorNotFound:
                 raise
@@ -205,8 +215,12 @@ def assignment_html(text):
 def render_monitor(data, path):
     esc = html.escape
     rows = data["rows"]
+    plan = data.get("plan", False)
     body = []
     for row in rows:
+        if plan:
+            body.append(render_plan_row(row))
+            continue
         status_label = esc(row["status"] or "Статус не задан", quote=True)
         assignment = assignment_html(row["assignment"]) if row["assignment"].strip() else '<span class="no-task">Задание не задано</span>'
         hint = f'<div class="task-hint">{esc(row["hint"])}</div>' if row["hint"] else ""
@@ -217,7 +231,9 @@ def render_monitor(data, path):
         body.append(f'<tr class="row-{row["tone"]}" aria-label="{status_label}"><td class="date"><time datetime="{row["date"]}">{row["date_label"]}</time>{clock}</td>'
                     f'<td class="weekday">{esc(row["weekday"])}</td><td class="task"><div class="task-text">{assignment}</div>{hint}{link}</td></tr>')
     if not body:
-        body.append(f'<tr><td colspan="3" class="empty-table">{esc(data.get("message") or "В этом месяце пока нет строк с датами")}</td></tr>')
+        empty = "В плане пока нет строк с датами" if plan else "В этом месяце пока нет строк с датами"
+        count = len(PLAN_HEADINGS) if plan else 3
+        body.append(f'<tr><td colspan="{count}" class="empty-table">{esc(data.get("message") or empty)}</td></tr>')
     tabs = []
     for sheet in data["sheets"]:
         active = sheet["sheetId"] == data["sheet_id"]
@@ -236,11 +252,28 @@ def render_monitor(data, path):
     if data["sheet_id"] is not None:
         refresh["month"] = data["sheet_id"]
     refresh["refresh"] = 1
-    template = Template((ASSETS / "monitor.html").read_text())
+    header = '<thead><tr>' + ''.join(f'<th scope="col">{label}</th>' for label in PLAN_HEADINGS) + '</tr></thead>' if plan else ''
+    template = Template((ASSETS / "monitor.html").read_text(encoding="utf-8"))
     return template.substitute(title=esc(data["name"]), month=esc(data["month"] or "Мониторинг"),
                                updated=esc(data["updated"] or "Данные не загружены"),
                                assets=ASSET_VERSION, projects="".join(project_tabs) or '<span class="no-projects">Проектов пока нет</span>',
-                               rows="".join(body), tabs="".join(tabs), refresh=esc(path + "?" + urlencode(refresh), quote=True))
+                               rows="".join(body), tabs="".join(tabs), refresh=esc(path + "?" + urlencode(refresh), quote=True),
+                               table_class="plan-table" if plan else "", table_label="План публикаций" if plan else "Дата, День, Задание",
+                               header=header)
+
+
+def render_plan_row(row):
+    esc = html.escape
+    status = row["status"]
+    date = f'<time datetime="{esc(row["date"])}">{esc(row["date_label"])}</time>'
+    text = [row["weekday"], row["time"], row["platform"], row["format"]]
+    cells = [f'<td class="date">{date}</td>', *(f'<td>{esc(value or "—")}</td>' for value in text)]
+    cells.append(f'<td class="task-text">{assignment_html(row["assignment"]) or "—"}</td>')
+    cells.append(f'<td class="plan-status">{esc(status or "—")}</td>')
+    cells.extend(f'<td class="task-text">{assignment_html(value or "") or "—"}</td>'
+                 for value in (row["source_materials"], row["materials"], row["comment"]))
+    cells.extend(f'<td class="plan-metric">{esc(value or "—")}</td>' for value in row["metrics"])
+    return f'<tr class="row-{row["tone"]}">{"".join(cells)}</tr>'
 
 
 

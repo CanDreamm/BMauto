@@ -79,3 +79,21 @@ td:last-child { border-right: 1px solid var(--row-line, #e1e6ee); border-radius:
   .month-tab { font-size: 10px; padding: 9px 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; } }
+
+.table-scroll { overflow-x: auto; scrollbar-width: thin; }
+.table-scroll:focus-visible { outline: 2px solid #91abea; outline-offset: 3px; border-radius: 6px; }
+.plan-table { display: table; min-width: 1540px; border-spacing: 0 5px; }
+.plan-table tbody { display: table-row-group; padding: 0; }
+.plan-table tr { display: table-row; }
+.plan-table th { padding: 8px 12px 4px; font-size: 11px; color: #536680; text-align: left; }
+.plan-table td { display: table-cell; padding: 13px 12px; border-top: 1px solid var(--row-line, #e1e6ee);
+  border-bottom: 1px solid var(--row-line, #e1e6ee); background: var(--row-bg, #fff); overflow-wrap: anywhere; }
+.plan-table td:first-child { border-left: 1px solid var(--row-line, #e1e6ee); border-radius: 8px 0 0 8px; }
+.plan-table td:last-child { border-right: 1px solid var(--row-line, #e1e6ee); border-radius: 0 8px 8px 0; }
+.plan-table th:first-child { width: 104px; }
+.plan-table th:nth-child(2), .plan-table th:nth-child(3) { width: 59px; }
+.plan-table th:nth-child(4), .plan-table th:nth-child(5), .plan-table th:nth-child(7) { width: 120px; }
+.plan-table th:nth-child(6) { width: 220px; }
+.plan-table th:nth-child(n+11) { width: 86px; text-align: right; }
+.plan-table .plan-metric { text-align: right; font-variant-numeric: tabular-nums; }
+.plan-table .plan-status { color: var(--hint-color, #56657b); font-weight: 600; }

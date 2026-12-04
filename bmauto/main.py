@@ -161,6 +161,12 @@ class Bot:
         if session.get("view") == "monitor":
             self.project_menus.show_monitor(user)
             return
+        if user in self.allowed and session.get("view") == "project_admin_add":
+            self.project_menus.ask_project_admin(user)
+            return
+        if user in self.allowed and session.get("view") == "project_admins":
+            self.project_menus.show_project_admins(user, session.get("admins_page", 0))
+            return
         if session.get("view") == "monitor_rotate" and session.get("monitor_confirmation"):
             self.project_menus.show_monitor_rotation(user, session["monitor_confirmation"])
             return
@@ -170,7 +176,7 @@ class Bot:
             self.store.save_session(user, session)
             project = None
         wizard = session.get("wizard")
-        if wizard and ((wizard["kind"] == "create" and user not in self.allowed) or (wizard["kind"] != "create" and not self.project_menus.can_edit(user, wizard["project"], wizard.get("field")))):
+        if wizard and ((wizard["kind"] == "create" and not self.store.can_create_project(user, self.allowed)) or (wizard["kind"] != "create" and not self.project_menus.can_edit(user, wizard["project"], wizard.get("field")))):
             session.pop("wizard", None)
             session["view"] = "home" if project else "projects"
             self.store.save_session(user, session)
@@ -284,6 +290,8 @@ class Bot:
             action = "projects"
         elif text.lower() in ("меню", "/menu", "меню проекта"):
             action = "project_home" if session.get("project") else "projects"
+        if self.project_menus.handle_project_admin(user, action, payload, text, session):
+            return
         if action not in {"projects", "project_page", "project", "project_new", "monitor", "monitor_open", "monitor_rotate", "monitor_rotate_confirm", "pmp_personal", "pmp_token"} and session.get("mode") != "pmp_token" and session.get("project") and not self.store.can_access(session["project"], user, self.allowed):
             session = {"last_message": session.get("last_message", -1), "view": "projects"}
             self.store.save_session(user, session)

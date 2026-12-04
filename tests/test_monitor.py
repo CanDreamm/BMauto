@@ -133,6 +133,35 @@ def test_html_escapes_project_and_assignment_content_and_preserves_lines(monitor
     assert 'rel="noreferrer noopener"' in page
 
 
+def test_plan_monitor_displays_past_publications_in_sheet_column_order(monitor):
+    _, token, service, _ = monitor
+    labels = ['Дата', 'День', 'Время', 'Площадка', 'Формат', 'Тема', 'Статус', 'Материалы',
+              'Готовая публикация', 'Комментарий', 'Просмотры', 'Лайки', 'Комментарии', 'Репосты']
+    class PlanReader:
+        def __init__(self, _):
+            pass
+
+        def worksheets(self, _):
+            return [{'title': 'План', 'sheetId': 2017539248}]
+
+        def rows(self, source):
+            assert source['_sheet_id'] == 2017539248
+            return [['ПЛАН'], [label.lower() for label in labels],
+                    ['06.11.2026', 'Пт', '12:00', 'ВКонтакте ВЕ', 'Пост', 'Тема публикации', 'Готово',
+                     'https://example.test/inputs', URL, '<img src=x>', 124, 0, '', 2]]
+
+    service.google_factory = PlanReader
+    data = service.load(token)
+    assert data['plan'] and data['rows'][0]['metrics'] == ['124', '0', '', '2']
+    page = render_monitor(data, '/monitor/' + token)
+    positions = [page.index(f'<th scope="col">{label}</th>') for label in labels]
+    assert positions == sorted(positions)
+    assert 'ВКонтакте ВЕ' in page and '06.11.2026' in page
+    assert 'https://example.test/inputs' in page and URL in page
+    assert '<img src=x>' not in page and '&lt;img src=x&gt;' in page
+    assert '<td class="plan-metric">0</td>' in page
+
+
 def request(service, path, method='GET'):
     handler_class = make_handler(lambda: pytest.fail('OAuth must not be called'), service)
     handler = handler_class.__new__(handler_class)

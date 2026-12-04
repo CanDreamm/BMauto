@@ -6,6 +6,7 @@ from bmauto.core import Store
 from bmauto.google import Google
 from bmauto.main import Bot
 from bmauto.projects import FIELDS, google_id
+from bmauto.vk import VK
 from test_workflow import FakeGoogle, FakeLLM, FakeVK
 
 
@@ -33,7 +34,7 @@ def test_create_and_restart_without_config_json(tmp_path):
     bot = bot_at(tmp_path)
     chat = Conversation(bot)
     chat.send(text="Начать")
-    assert bot.vk.messages[-1][1] == [("Мой Postmypost", {"a": "pmp_personal", "_color": "primary"}), ("Мой мониторинг", {"a": "monitor", "_color": "primary"}), ("Создать проект", {"a": "project_new"})]
+    assert actions(bot) == {"pmp_personal", "monitor", "project_new", "project_admins"}
     project = create_project(chat)
     assert project["name"] == "Авто"
     assert "spreadsheet_id" not in project
@@ -44,6 +45,39 @@ def test_create_and_restart_without_config_json(tmp_path):
     assert "wizard" not in bot.store.session(1)
     restored = bot_at(tmp_path)
     assert restored.store.projects()[project["id"]] == project
+
+
+def test_project_admin_can_create_and_own_projects_without_access_to_other_projects(tmp_path, project):
+    bot = bot_at(tmp_path, {"projects": [project]})
+    bot.vk.resolve_user = lambda value: VK.resolve_user(bot.vk, value)
+    owner = Conversation(bot, 1)
+    owner.send("project_admins")
+    owner.send("project_admin_add")
+    owner.send(text="https://vk.com/id3")
+    restarted = bot_at(tmp_path)
+    delegated = Conversation(restarted, 3)
+    delegated.send(text="Начать")
+    assert actions(restarted) == {"pmp_personal", "monitor", "project_new"}
+    delegated.send("project_admin_add")
+    delegated.send(text="4")
+    assert not restarted.store.can_create_project(4, restarted.allowed)
+    delegated.send("project_new")
+    delegated.send(text="Свой проект")
+    visible = restarted.store.visible_projects(3, restarted.allowed)
+    created, = visible.values()
+    assert created["name"] == "Свой проект"
+    assert restarted.store.members(created["id"]) == {3: "owner"}
+    assert not restarted.store.can_access(project["id"], 3, restarted.allowed)
+
+    delegated.send("project_new")
+    owner = Conversation(restarted, 1)
+    owner.send("project_admins")
+    nonce = restarted.store.session(1)["admins_nonce"]
+    owner.send("project_admin_remove", user=3, nonce=nonce)
+    delegated.send(text="Ещё один")
+    assert restarted.store.visible_projects(3, restarted.allowed) == visible
+    delegated.send(text="Начать")
+    assert "project_new" not in actions(restarted)
 
 
 @pytest.mark.parametrize("field,value", [("concept", "Новая концепция"),

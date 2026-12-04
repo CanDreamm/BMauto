@@ -15,6 +15,7 @@ FIELDS = [
 ]
 FIELD_MAP = {f[0]: f for f in FIELDS}
 FIELD_MAP["name"] = ("name", "Название", "Введите название проекта", None)
+ADMIN_ACTIONS = {"project_admins", "project_admin_add", "project_admin_remove"}
 
 
 def google_id(value, kind):
@@ -86,9 +87,61 @@ class ProjectMenus:
             buttons.append(pagination)
         buttons.append(("Мой Postmypost", {"a": "pmp_personal", "_color": "primary"}))
         buttons.append(("Мой мониторинг", {"a": "monitor", "_color": "primary"}))
-        if user in self.admins:
-            buttons.append(("Создать проект", {"a": "project_new"}))
+        if self.store.can_create_project(user, self.admins):
+            create = ("Создать проект", {"a": "project_new"})
+            buttons.append([create, ("Администраторы проектов", {"a": "project_admins", "_color": "primary"})]
+                           if user in self.admins else create)
         self.vk.send(user, "Выберите проект" if projects else "Нет доступных проектов", buttons)
+
+    def show_project_admins(self, user, page=0):
+        grants = self.store.project_creators(self.admins)
+        last_page = max(0, (len(grants) - 1) // 6)
+        page = min(max(0, page), last_page)
+        nonce = secrets.token_urlsafe(8)
+        session = self.store.session(user)
+        self.store.save_session(user, {"last_message": session.get("last_message", -1), "view": "project_admins",
+                                       "admins_page": page, "admins_nonce": nonce})
+        visible = grants[page * 6:(page + 1) * 6]
+        text = ["Администраторы проектов", "Они могут создавать проекты и становятся владельцами созданных проектов."]
+        text.extend(f"https://vk.com/id{target}" for target in visible)
+        buttons = [(f"Отозвать права id{target}",
+                    {"a": "project_admin_remove", "user": target, "nonce": nonce, "_color": "negative"}) for target in visible]
+        pages = [(label, {"a": "project_admins", "page": number})
+                 for label, number in (("Назад", page - 1), ("Далее", page + 1)) if 0 <= number <= last_page]
+        if pages:
+            buttons.append(pages)
+        buttons.append(back_footer({"a": "projects"}, ("Добавить", {"a": "project_admin_add", "_color": "positive"})))
+        self.vk.send(user, "\n\n".join(text), buttons)
+
+    def ask_project_admin(self, user):
+        self.vk.send(user, "Отправьте числовой ID ВК или ссылку на профиль человека, которому хотите дать право создавать проекты.",
+                     [back_footer({"a": "project_admins"})])
+
+    def handle_project_admin(self, user, action, payload, text, session):
+        if action not in ADMIN_ACTIONS and not (action is None and session.get("view") == "project_admin_add"):
+            return False
+        if user not in self.admins:
+            raise ValueError("Назначать администраторов проектов может только администратор бота")
+        page = session.get("admins_page", 0)
+        if action == "project_admins":
+            self.show_project_admins(user, int(payload.get("page", page)))
+        elif action == "project_admin_add":
+            self.store.save_session(user, {"last_message": session.get("last_message", -1), "view": "project_admin_add",
+                                           "admins_page": page})
+            self.ask_project_admin(user)
+        elif action == "project_admin_remove":
+            if (session.get("view") != "project_admins" or not session.get("admins_nonce")
+                    or payload.get("nonce") != session["admins_nonce"]):
+                raise ValueError("Список администраторов устарел. Откройте его заново")
+            self.store.set_project_creator(user, payload.get("user"), self.admins, False)
+            self.vk.send(user, "Право создавать проекты отозвано")
+            self.show_project_admins(user, page)
+        else:
+            target = self.vk.resolve_user(text)
+            self.store.set_project_creator(user, target, self.admins, True)
+            self.vk.send(user, f"https://vk.com/id{target} теперь может создавать проекты. Для входа в бот напишите «Начать».")
+            self.show_project_admins(user, page)
+        return True
 
     def show_settings(self, user, project, page=0):
         if not self.store.can_access(project["id"], user, self.admins):
@@ -134,7 +187,7 @@ class ProjectMenus:
             self.show_settings(user, self.managed(user, wizard["project"]))
             return
         if wizard["kind"] == "create":
-            if user not in self.admins:
+            if not self.store.can_create_project(user, self.admins):
                 raise ValueError("Создавать проекты может только администратор")
         else:
             self.editable(user, wizard["project"], wizard["field"])
@@ -253,8 +306,11 @@ class ProjectMenus:
             self.show_projects(user, int(payload.get("page", 0)))
             return True
         if action == "project_new":
-            if user not in self.admins:
+            if not self.store.can_create_project(user, self.admins):
                 raise ValueError("Создавать проекты может только администратор")
+            last_message = session.get("last_message", -1)
+            session.clear()
+            session["last_message"] = last_message
             session["wizard"] = {"kind": "create"}
         elif action == "project_cancel":
             session.pop("wizard", None)
@@ -291,11 +347,9 @@ class ProjectMenus:
             value = default if action == "project_default" else payload.get("value") if action == "project_value" else text
             value = validate_field(key, value)
             if wizard["kind"] == "create":
-                if user not in self.admins:
-                    raise ValueError("Создавать проекты может только администратор")
                 values = {k: default for k, _, _, default in FIELDS if default is not None}
                 values.update(DEFAULT_COLUMNS, id=uuid.uuid4().hex, name=value)
-                project = self.store.save_project(values, owner=user)
+                project = self.store.save_project(values, owner=user, creation_admins=self.admins)
             else:
                 project = self.editable(user, wizard["project"], key)
                 updated = {**project, key: value}

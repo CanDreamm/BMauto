@@ -12,6 +12,12 @@ HEADER_ROW = 2
 MATERIALS_MARKER = "Готовые материалы:"
 MATERIALS_FOOTER = re.compile(r"(?s)^(?:(.*)\n\n)?Готовые материалы:\n(https://drive\.google\.com/drive/folders/[A-Za-z0-9_-]+)\s*$")
 PLAN_COLUMNS = ("дата", "день", "площадка", "формат", "тема", "статус", "материалы", "готовая публикация")
+PLAN_METRICS = {
+    "Просмотры": ("views", "views_count"),
+    "Лайки": ("likes", "likes_count"),
+    "Комментарии": ("comments", "comments_count"),
+    "Репосты": ("reposts", "shares", "reposts_count", "shares_count"),
+}
 
 
 def plan_columns(headers):
@@ -212,6 +218,7 @@ class Store:
         self.db.execute("CREATE TABLE IF NOT EXISTS vk_chat_messages (peer INTEGER NOT NULL, key TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(peer,key))")
         self.db.execute("CREATE TABLE IF NOT EXISTS handled_messages (user INTEGER NOT NULL, event TEXT NOT NULL, PRIMARY KEY(user,event))")
         self.db.execute("CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS project_creators (user_id INTEGER PRIMARY KEY)")
         self.db.execute("CREATE TABLE IF NOT EXISTS project_members (project_id TEXT NOT NULL, user_id INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner', 'member')), PRIMARY KEY (project_id, user_id))")
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS project_owner ON project_members(project_id) WHERE role='owner'")
         self.db.execute("CREATE TABLE IF NOT EXISTS drive_locations (account TEXT NOT NULL, parent TEXT NOT NULL, location TEXT NOT NULL, file_id TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account,parent,location))")
@@ -384,8 +391,12 @@ class Store:
         row = self.db.execute("SELECT project_id FROM monitor_project_links WHERE token=?", (token,)).fetchone()
         return self.projects().get(row[0]) if row else None
 
-    def save_project(self, project, expected_revision=None, owner=None):
+    def save_project(self, project, expected_revision=None, owner=None, creation_admins=None):
         with self.db:
+            if creation_admins is not None:
+                self.db.execute("BEGIN IMMEDIATE")
+                if expected_revision is not None or not self.can_create_project(owner, creation_admins):
+                    raise ValueError("Создавать проекты может только администратор")
             row = self.db.execute("SELECT body FROM projects WHERE id=?", (project["id"],)).fetchone()
             if row and json.loads(row[0]).get("deleted_at"):
                 raise ValueError("Проект удалён")
@@ -447,7 +458,29 @@ class Store:
         return {key: project for key, project in projects.items() if key in assigned}
 
     def can_enter(self, user, admins):
-        return user in admins or self.db.execute("SELECT 1 FROM project_members WHERE user_id=? LIMIT 1", (user,)).fetchone() is not None
+        return (self.can_create_project(user, admins)
+                or self.db.execute("SELECT 1 FROM project_members WHERE user_id=? LIMIT 1", (user,)).fetchone() is not None)
+
+    def can_create_project(self, user, admins):
+        return type(user) is int and 0 < user < 2**63 and (
+            user in admins or self.db.execute("SELECT 1 FROM project_creators WHERE user_id=?", (user,)).fetchone() is not None)
+
+    def project_creators(self, admins):
+        return [user for (user,) in self.db.execute("SELECT user_id FROM project_creators ORDER BY user_id")
+                if user not in admins]
+
+    def set_project_creator(self, actor, user, admins, enabled):
+        if actor not in admins:
+            raise ValueError("Назначать администраторов проектов может только администратор бота")
+        if type(user) is not int or not 0 < user < 2**63:
+            raise ValueError("Неверный числовой ID пользователя ВК")
+        if user in admins:
+            raise ValueError("У этого пользователя уже есть права администратора бота")
+        with self.db:
+            if enabled:
+                self.db.execute("INSERT OR IGNORE INTO project_creators VALUES (?)", (user,))
+            else:
+                self.db.execute("DELETE FROM project_creators WHERE user_id=?", (user,))
 
     def add_member(self, project_id, actor, user, admins):
         if not self.can_manage(project_id, actor, admins):
