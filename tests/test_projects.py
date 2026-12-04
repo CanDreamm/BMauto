@@ -185,7 +185,7 @@ def test_all_fields_reachable_and_keyboards_fit_vk(tmp_path, project):
     bot = bot_at(tmp_path, {"projects": projects})
     chat = Conversation(bot)
     chat.send("project_page", page=1)
-    assert len(bot.vk.messages[-1][1]) == 10
+    assert len(bot.vk.messages[-1][1]) == 9
     chat.send("project", p="0")
     reached = set()
     for page in (0, 1):

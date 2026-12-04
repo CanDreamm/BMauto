@@ -85,8 +85,8 @@ class ProjectMenus:
             pagination.append(("Далее", {"a": "project_page", "page": page + 1}))
         if pagination:
             buttons.append(pagination)
-        buttons.append(("Мой Postmypost", {"a": "pmp_personal", "_color": "primary"}))
-        buttons.append(("Мой мониторинг", {"a": "monitor", "_color": "primary"}))
+        buttons.append([("Мой Postmypost", {"a": "pmp_personal", "_color": "primary"}),
+                        ("Мой мониторинг", {"a": "monitor", "_color": "primary"})])
         if self.store.can_create_project(user, self.admins):
             create = ("Создать проект", {"a": "project_new"})
             buttons.append([create, ("Администраторы проектов", {"a": "project_admins", "_color": "primary"})]

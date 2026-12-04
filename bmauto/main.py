@@ -544,7 +544,7 @@ class Bot:
             pagination.append(("Далее", {"a": "page", "page": page + 1}))
         if pagination:
             rows.append(pagination)
-        rows.extend([[("Настройки", {"a": "settings"})], [("Все проекты", {"a": "projects"})]])
+        rows.append([("Настройки", {"a": "settings"}), ("Все проекты", {"a": "projects"})])
         status = session.get("dates_error") or ("Выберите дату" if tasks else "Будущих дат нет")
         self.vk.send(user, f"Проект «{project['name']}»\n{status}", rows)
 

@@ -41,11 +41,10 @@ def test_select_project_directly_shows_two_column_dates_and_only_two_footer_butt
     many_dates(bot.google, 5)
     Conversation(bot).send("project", p="test")
     rows = serialized(bot)
-    assert [len(row) for row in rows] == [2, 2, 2, 2, 1, 1]
-    assert [payload(b)["i"] for row in rows[:-2] for b in row if payload(b)["a"] == "task"] == [0, 4, 1, 2, 3]
+    assert [len(row) for row in rows] == [2, 2, 2, 2, 2]
+    assert [payload(b)["i"] for row in rows[:-1] for b in row if payload(b)["a"] == "task"] == [0, 4, 1, 2, 3]
     assert rows[0][0]["action"]["label"] == "02.01.3000 — Среда"
-    assert rows[-2][0]["action"]["label"] == "Настройки"
-    assert rows[-1][0]["action"]["label"] == "Все проекты"
+    assert [b["action"]["label"] for b in rows[-1]] == ["Настройки", "Все проекты"]
     assert actions(bot) == {"task", "settings", "projects"}
     assert bot.store.session(1)["view"] == "dates"
     assert payload(rows[3][1]) == {"a": "noop"}
@@ -62,10 +61,10 @@ def test_dates_pagination_retains_pairs_and_selects_correct_task(tmp_path, proje
     chat = Conversation(bot)
     chat.send("project", p="test")
     first_page = serialized(bot)
-    assert len(first_page) == 7 and all(len(row) == 2 for row in first_page[:4])
+    assert len(first_page) == 6 and all(len(row) == 2 for row in first_page[:4])
     chat.send("page", page=1)
     middle = serialized(bot)
-    assert len(middle) == 7 and len(middle[-3]) == 2
+    assert len(middle) == 6 and len(middle[-2]) == 2
     assert [payload(b)["i"] for row in middle[:4] for b in row] == [8, 12, 9, 13, 10, 14, 11, 15]
     chat.send("task", i=13)
     assert "Задание: Задание 13" in bot.vk.messages[-1][0]
@@ -82,7 +81,7 @@ def test_new_project_and_empty_calendar_have_exact_footer(tmp_path, project):
     bot = bot_at(tmp_path)
     create_project(Conversation(bot))
     assert actions(bot) == {"settings", "projects"}
-    assert len(serialized(bot)) == 2
+    assert [len(row) for row in serialized(bot)] == [2]
     assert "настройках" in bot.vk.messages[-1][0]
     empty = bot_at(tmp_path / "other", {"projects": [project]})
     empty.google.table = [["План публикаций"], ["Дата", "День недели", "Ссылка"]]
@@ -145,9 +144,8 @@ def test_vk_send_transmits_real_two_column_keyboard(tmp_path, project):
     text, buttons = bot.vk.messages[-1]
     vk.send(1, text, buttons)
     sent = json.loads(calls[0][1]["keyboard"])
-    assert [len(row) for row in sent["buttons"]] == [2, 2, 2, 2, 1, 1]
-    assert sent["buttons"][-2][0]["action"]["label"] == "Настройки"
-    assert sent["buttons"][-1][0]["action"]["label"] == "Все проекты"
+    assert [len(row) for row in sent["buttons"]] == [2, 2, 2, 2, 2]
+    assert [b["action"]["label"] for b in sent["buttons"][-1]] == ["Настройки", "Все проекты"]
 
 
 @pytest.mark.parametrize("status,url,prefix", [
@@ -168,8 +166,7 @@ def test_dates_show_material_status_emoji(tmp_path, project, status, url, prefix
     if not prefix:
         assert not label.startswith(("🟡", "🟢"))
     assert json.loads(button["action"]["payload"]) == {"a": "task", "i": 0}
-    assert serialized(bot)[-2][0]["color"] == "primary"
-    assert serialized(bot)[-1][0]["color"] == "primary"
+    assert [b["color"] for b in serialized(bot)[-1]] == ["primary", "primary"]
 
 
 def test_missing_prompt_does_not_add_settings_shortcuts_to_task_menus(tmp_path, project):
