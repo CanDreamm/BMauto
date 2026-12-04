@@ -11,15 +11,16 @@ from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from .calendar import MONTHS
-from .core import DEFAULT_COLUMNS, assignment_cell, parse_date, table_layout, assignment_index, time_sort_key
+from .core import DEFAULT_COLUMNS, parse_date, table_layout, plan_columns, row_content, time_sort_key
 from .google import Google
-from .statuses import APPROVED, NO_PUBLICATION, NOT_PLANNED, PLANNED, PUBLISHED
+from .statuses import APPROVED, NO_PUBLICATION, NOT_PLANNED, PLANNED, PUBLISHED, PLAN_READY, PLAN_REVIEW, PLAN_CHANGES
 
 ASSETS = Path(__file__).with_name("web")
 ASSET_VERSION = hashlib.sha256((ASSETS / "monitor.css").read_bytes() + (ASSETS / "monitor.js").read_bytes()).hexdigest()[:12]
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 STATUS_CLASS = {APPROVED: "approved", PLANNED: "planned", PUBLISHED: "published",
-                NO_PUBLICATION: "empty", NOT_PLANNED: "missed"}
+                NO_PUBLICATION: "empty", NOT_PLANNED: "missed", PLAN_READY: "approved",
+                PLAN_REVIEW: "planned", PLAN_CHANGES: "missed"}
 
 
 class MonitorNotFound(Exception):
@@ -53,10 +54,11 @@ def monitor_rows(values, project, today=None):
         return []
     project = {**DEFAULT_COLUMNS, **project}
     header, headers = table_layout(values, project)
-    index = assignment_index(headers, project)
-    date_index = headers.index(project["date_column"])
-    weekday_index = headers.index(project["weekday_column"])
-    time_index = headers.index(project["time_column"]) if project["time_column"] in headers else None
+    columns = plan_columns(headers)
+    date_index = columns["дата"] if columns else headers.index(project["date_column"])
+    weekday_index = columns["день"] if columns else headers.index(project["weekday_column"])
+    time_index = columns.get("время") if columns else (
+        headers.index(project["time_column"]) if project["time_column"] in headers else None)
     today = today or datetime.now(ZoneInfo("Europe/Moscow")).date()
     rows = []
     for number, raw in enumerate(values[header:], header + 1):
@@ -69,13 +71,13 @@ def monitor_rows(values, project, today=None):
             continue
         if day < today:
             continue
-        assignment, link = assignment_cell(cells[index])
-        status = cells[0].strip()
+        assignment, link = row_content(cells, headers, project)
+        status = cells[columns["статус"] if columns else 0].strip()
         hint = ""
         if assignment.strip():
             if not status:
                 hint = "Подготовить материалы"
-            elif status == PLANNED:
+            elif status in (PLANNED, PLAN_REVIEW):
                 hint = "Ожидает согласования"
         rows.append({"row": number, "date": day.isoformat(), "date_label": day.strftime("%d.%m.%Y"),
                      "weekday": cells[weekday_index], "time": cells[time_index].strip() if time_index is not None else "", "assignment": assignment, "materials": link,
@@ -119,7 +121,8 @@ class MonitorService:
                 if not project.get("spreadsheet_id"):
                     raise MonitorUnavailable("Для проекта ещё не указана Google Таблица. Добавьте её в настройках бота")
                 google = self.google_factory(connection.path_for(project))
-                sheets = month_sheets(google.worksheets(project))
+                available = google.worksheets(project)
+                sheets = [s for s in available if s["title"].strip().casefold() == "план"] or month_sheets(available)
                 if not sheets:
                     raise MonitorUnavailable("В таблице не найдены вкладки с названиями месяцев")
                 if selected is None:

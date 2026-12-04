@@ -77,7 +77,7 @@ def connect_postmypost(bot, project, api=None):
     bot.store.save_pmp_connection(project['id'], 1, bot.allowed, {
         'credential_owner': 1, 'remote_project': 10, 'remote_name': 'Бренд',
         'accounts': [{'id': 20, 'name': 'ВК'}, {'id': 21, 'name': 'Telegram'}]}, 0)
-    if 'Время' not in bot.google.table[1]:
+    if not any(header.casefold() == 'время' for header in bot.google.table[1]):
         bot.google.table[1].insert(2, 'Время')
         bot.google.table[2].insert(2, '13:45')
     chat = Conversation(bot)

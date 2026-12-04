@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
-from .core import DEFAULT_COLUMNS, Store, assignment_from_task, task_context
+from .core import DEFAULT_COLUMNS, Store, assignment_from_task, plan_columns, plan_field, task_context
 from .calendar import load_tasks
 from .google import publish
 from .llm import GenAPI
@@ -17,7 +17,7 @@ from .oauth import GoogleMenus, ProjectGoogle
 from .oauth_server import connections_from_env
 from .projects import ProjectMenus
 from .vk import VK, back_footer, photo_format, photo_identity, photo_size
-from .statuses import APPROVED, COLORS, PLANNED, PUBLISHED, StatusSheets
+from .statuses import APPROVED, COLORS, PLANNED, PUBLISHED, PLAN_READY, PLAN_REVIEW, PLAN_CHANGES, StatusSheets
 from .postmypost import PostmypostScheduler
 from .postmypost_menus import PostmypostMenus, SCREENS as PMP_SCREENS
 
@@ -96,7 +96,7 @@ class Bot:
         message = task_context(task)
         if task.get("material_url"):
             message += "\n\nГотовые материалы:\n" + task["material_url"]
-        if task.get("status") and task["status"] in COLORS:
+        if task.get("status") and (task["status"] in COLORS or task["status"] in (PLAN_READY, PLAN_REVIEW, PLAN_CHANGES)):
             message += "\n\nСтатус: " + task["status"]
         return message
 
@@ -130,7 +130,8 @@ class Bot:
                         ("Сгенерировать заново" if draft["text"] else "Сгенерировать текст", {"a": "generate"})])
         buttons.append((f"Фотографии · {len(draft['photos'])}/9", {"a": "photos"}))
         schedule_current = draft.get("postmypost_id") and draft.get("approved_schedule") == self.scheduler.signature(project, session["task"])
-        if not send_button and session["task"].get("material_url") and not draft.get("dirty") and (not schedule_current or session["task"].get("status") != APPROVED):
+        approval_status = PLAN_READY if plan_columns(session["task"]["fields"]) else APPROVED
+        if not send_button and session["task"].get("material_url") and not draft.get("dirty") and (not schedule_current or session["task"].get("status") != approval_status):
             send_button = ("Согласовано", {"a": "approve", "_color": "positive"})
         return buttons + [back_footer({"a": "project_home"}, send_button)]
 
@@ -366,7 +367,7 @@ class Bot:
             validate()
             status = google.set_status(project, task, APPROVED, task.get("material_url")) or APPROVED
             draft["postmypost_id"] = remote_id
-            draft["approved_schedule"] = [task["day"], task.get("time", ""), *stamp]
+            draft["approved_schedule"] = self.scheduler.signature(project, task)
             draft["approved"] = True
             self.store.save_draft(key, draft)
             session["task"]["status"] = status
@@ -380,9 +381,11 @@ class Bot:
             self.vk.send(user, "Сохраняю материалы на Google Диск…", transient=True)
             url = publish(self.google_for(project), self.store, key, project, task)
             session["task"]["material_url"] = url
-            session["task"]["status"] = PUBLISHED if task["day"] < datetime.now(self.zone).date().isoformat() else PLANNED
+            plan = plan_columns(task["fields"])
+            session["task"]["status"] = PLAN_REVIEW if plan else (PUBLISHED if task["day"] < datetime.now(self.zone).date().isoformat() else PLANNED)
             self.store.save_session(user, session)
-            self.vk.send(user, "Готово. Ссылка записана под описанием задания:\n" + url, self.task_buttons(session, project))
+            location = "в колонке «Готовая публикация»" if plan else "под описанием задания"
+            self.vk.send(user, f"Ссылка записана {location}:\n" + url, self.task_buttons(session, project))
             return
         if action == "edit_text":
             session["mode"], session["view"] = "text", "text"
@@ -500,9 +503,13 @@ class Bot:
                 label = f"{datetime.fromisoformat(task['day']):%d.%m.%Y} — {task['weekday']}"
                 if task.get("time"):
                     label += " · " + task["time"]
-                if task.get("status") == APPROVED:
+                if plan_columns(task["fields"]) and (platform := plan_field(task, "площадка")):
+                    label += " · " + platform
+                if task.get("status") in (APPROVED, PLAN_READY):
                     label = "🟢 " + label
-                elif task.get("material_url"):
+                elif task.get("status") == PLAN_CHANGES:
+                    label = "🔴 " + label
+                elif task.get("status") == PLAN_REVIEW or task.get("material_url"):
                     label = "🟡 " + label
                 if days.count(task["day"]) > 1:
                     label += f" · {task['row']}"

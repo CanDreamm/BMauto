@@ -2,7 +2,8 @@
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from .core import DEFAULT_COLUMNS, assignment_cell, assignment_from_task, parse_date, table_layout, assignment_index
+from .core import (DEFAULT_COLUMNS, assignment_cell, assignment_from_task, parse_date, table_layout,
+                   assignment_index, plan_columns, row_content, schedule_field_names)
 
 EXPIRED = "Дата прошла"
 PLANNED = "Запланировано"
@@ -11,6 +12,9 @@ NOT_PLANNED = "Не запланировано"
 PUBLISHED = "Вышло"
 EMPTY = ""
 APPROVED = "Согласовано"
+PLAN_REVIEW = "На согласовании"
+PLAN_READY = "Готово"
+PLAN_CHANGES = "Корректировка"
 RULE_MARKER = "BMauto:status:v1"
 COLORS = {NO_PUBLICATION: {"red": .85, "green": .85, "blue": .85},
           PLANNED: {"red": 1, "green": .9, "blue": .6},
@@ -71,14 +75,14 @@ def format_updates(sheet, header):
     return requests
 
 
-def cell_update(sheet_id, row, value, color=None):
+def cell_update(sheet_id, row, value, color=None, column=0):
     cell = {"userEnteredValue": {"stringValue": value}} if value else {}
     fields = "userEnteredValue"
     if color is not None:
         cell["userEnteredFormat"] = {"backgroundColorStyle": {"rgbColor": color}}
         fields += ",userEnteredFormat.backgroundColorStyle,userEnteredFormat.backgroundColor"
     return {"updateCells": {"range": {"sheetId": sheet_id, "startRowIndex": row - 1,
-            "endRowIndex": row, "startColumnIndex": 0, "endColumnIndex": 1},
+            "endRowIndex": row, "startColumnIndex": column, "endColumnIndex": column + 1},
             "rows": [{"values": [cell]}], "fields": fields}}
 
 
@@ -111,6 +115,8 @@ class StatusSheets:
                 continue
             try:
                 header, headers = table_layout(rows, project)
+                if plan_columns(headers):
+                    continue
                 index = assignment_index(headers, project)
             except ValueError:
                 continue
@@ -154,18 +160,29 @@ class StatusSheets:
             raise ValueError("Строка задания изменилась. Откройте дату заново")
         row = rows[number - 1]
         fields = dict(zip(headers, list(row) + [""] * len(headers)))
-        description, current_url = assignment_cell(row[index] if len(row) > index else "")
-        if description != assignment_from_task(task) or any(fields.get(source[key], "") != task["fields"].get(source[key], "") for key in ("date_column", "time_column", "weekday_column")):
+        description, current_url = row_content(row, headers, source)
+        if description != assignment_from_task(task) or any(fields.get(key, "") != task["fields"].get(key, "") for key in schedule_field_names(source, headers)):
             raise ValueError("Задание в таблице изменилось. Откройте дату заново")
+        if (columns := plan_columns(headers)) and fields[headers[columns["статус"]]] != task.get("status", ""):
+            raise ValueError("Статус в таблице изменился. Откройте дату заново")
         if not url or current_url != url:
             raise ValueError("Сначала отправьте материалы в таблицу и проверьте ссылку")
-        return source, header, row, index
+        return source, header, row, index, headers
 
     def set_status(self, project, task, status, url):
         if status not in {PLANNED, APPROVED}:
             raise ValueError("Неизвестный статус")
-        source, header, row, index = self.validate_task(project, task, url)
+        source, header, row, index, headers = self.validate_task(project, task, url)
         number = task["row"]
+        if columns := plan_columns(headers):
+            column = columns["статус"]
+            label = PLAN_READY if status == APPROVED else PLAN_REVIEW
+            self.request("POST", f"sheets/v4/spreadsheets/{source['spreadsheet_id']}:batchUpdate",
+                         json={"requests": [cell_update(source["_sheet_id"], number, label, column=column)]})
+            confirmed = self.rows(source)
+            if number > len(confirmed) or column >= len(confirmed[number - 1]) or confirmed[number - 1][column] != label:
+                raise ValueError("Статус после записи не совпадает. Откройте задание заново")
+            return label
         metadata = self.request("GET", f"sheets/v4/spreadsheets/{source['spreadsheet_id']}", params={
             "fields": "sheets(properties(sheetId),conditionalFormats)"})
         sheet = next((s for s in metadata.get("sheets", []) if s["properties"]["sheetId"] == source["_sheet_id"]), None)

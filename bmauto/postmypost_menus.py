@@ -2,8 +2,9 @@
 import secrets
 
 from .vk import back_footer
+from .postmypost import PLAN_PLATFORMS, account_family, platform_family, platform_words
 
-SCREENS = {'pmp_personal', 'pmp', 'pmp_token', 'pmp_accounts'}
+SCREENS = {'pmp_personal', 'pmp', 'pmp_token', 'pmp_accounts', 'pmp_bindings'}
 
 
 def account_key(item):
@@ -41,6 +42,8 @@ class PostmypostMenus:
         self.store.save_session(user, session)
         names = '\n'.join('• ' + item['name'] for item in config.get('accounts', [])) or 'Соцсети ещё не подключены'
         buttons = [('Подключить соцсети', {'a': 'pmp_accounts'})] if self.store.pmp_credential(user) else [('Мой Postmypost', {'a': 'pmp_personal', '_color': 'primary'})]
+        if config.get('accounts') and config.get('credential_owner') == user:
+            buttons.append(('Привязки таблицы', {'a': 'pmp_bindings'}))
         self.vk.send(user, f"Соцсети проекта «{project['name']}»\n\n{names}"
             + ('' if self.store.pmp_credential(user) else '\n\nДля добавления соцсетей один раз подключите свой токен в «Мой Postmypost».'),
             buttons + [back_footer({'a': 'settings'})])
@@ -64,8 +67,43 @@ class PostmypostMenus:
         project = self.require(user, session)
         if session.get('view') == 'pmp_accounts' and self.choice_valid(user, session):
             self.choices(user, session)
+        elif session.get('view') == 'pmp_bindings':
+            self.bindings(user, project, session)
         else:
             self.show(user, project)
+
+    def bindings(self, user, project, session):
+        config = self.config(project)
+        accounts = config.get('accounts', [])
+        if config.get('credential_owner') != user or not accounts:
+            raise ValueError('Привязки настраивает пользователь, подключивший соцсети проекта')
+        session.update(view='pmp_bindings', mode=None)
+        selection = session.get('pmp_binding', {})
+        if selection.get('revision') != config['revision']:
+            selection = {}
+            session.pop('pmp_binding', None)
+        self.store.save_session(user, session)
+        if not selection:
+            labels = []
+            buttons = []
+            for index, name in enumerate(PLAN_PLATFORMS):
+                account = next((item['name'] for item in accounts if platform_words(name) in item.get('plan_platforms', [])), 'автовыбор')
+                labels.append(f'{name} → {account}')
+                buttons.append((name, {'a': 'pmp_bind_platform', 'i': index, 'r': config['revision']}))
+            self.vk.send(user, 'Привязки таблицы\n\n' + '\n'.join(labels), buttons + [back_footer({'a': 'pmp_home'})])
+            return
+        page = selection['page']
+        family = platform_family(PLAN_PLATFORMS[selection['platform']])
+        eligible = [index for index, account in enumerate(accounts) if account_family(account) == family]
+        buttons = [(accounts[index]['name'], {'a': 'pmp_bind_account', 'i': index, 'n': selection['nonce']})
+                   for index in eligible[page * 6:(page + 1) * 6]]
+        navigation = [(label, {'a': 'pmp_bind_page', 'i': target, 'n': selection['nonce']})
+                      for label, target in [('Назад', page - 1), ('Далее', page + 1)]
+                      if 0 <= target <= (len(eligible) - 1) // 6]
+        if navigation:
+            buttons.append(navigation)
+        buttons.append(back_footer({'a': 'pmp_bindings'}, ('Автовыбор', {'a': 'pmp_bind_account', 'i': -1, 'n': selection['nonce']})))
+        self.vk.send(user, 'Выберите аккаунт для «' + PLAN_PLATFORMS[selection['platform']] + '»', buttons)
 
     def choices(self, user, session):
         if not self.choice_valid(user, session):
@@ -110,7 +148,7 @@ class PostmypostMenus:
                     if row.get('connection_status') != 1 or type(row.get('id')) is not int or row['id'] <= 0:
                         continue
                     channel = channels.get(row.get('chanel_id', row.get('channel_id')), 'Postmypost')
-                    items.append({'id': row['id'], 'remote_project': remote['id'],
+                    items.append({'id': row['id'], 'remote_project': remote['id'], 'channel': channel,
                                   'name': channel + ' · ' + str(row.get('name') or row['id']) + ' · ' + str(remote.get('name') or remote['id'])})
         finally:
             api.close()
@@ -154,7 +192,35 @@ class PostmypostMenus:
             return True
         project = self.require(user, session)
         config = self.config(project)
-        if action in {'pmp', 'pmp_home', 'pmp_accounts', 'pmp_projects'}:
+        if action in {'pmp_bindings', 'pmp_bind_platform', 'pmp_bind_page', 'pmp_bind_account'}:
+            if config.get('credential_owner') != user or not config.get('accounts'):
+                raise ValueError('Привязки настраивает пользователь, подключивший соцсети проекта')
+            index = payload.get('i')
+            selection = session.get('pmp_binding', {})
+            accounts = config['accounts']
+            if action == 'pmp_bindings':
+                session.pop('pmp_binding', None)
+            elif session.get('view') != 'pmp_bindings' or type(index) is not int:
+                raise ValueError('Откройте актуальный список привязок')
+            elif action == 'pmp_bind_platform' and payload.get('r') == config['revision'] and 0 <= index < len(PLAN_PLATFORMS):
+                session['pmp_binding'] = {'platform': index, 'page': 0, 'revision': config['revision'], 'nonce': secrets.token_urlsafe(8)}
+            elif not selection or selection['revision'] != config['revision'] or payload.get('n') != selection['nonce']:
+                raise ValueError('Список привязок изменился. Откройте его заново')
+            elif action == 'pmp_bind_page' and 0 <= index <= (len(accounts) - 1) // 6:
+                selection['page'] = index
+            elif action == 'pmp_bind_account' and -1 <= index < len(accounts):
+                target = platform_words(PLAN_PLATFORMS[selection['platform']])
+                if index >= 0 and account_family(accounts[index]) != platform_family(target):
+                    raise ValueError('Этот аккаунт относится к другой площадке')
+                for position, account in enumerate(accounts):
+                    labels = [label for label in account.get('plan_platforms', []) if label != target]
+                    account['plan_platforms'] = labels + ([target] if index == position else [])
+                self.store.save_pmp_connection(project['id'], user, self.admins, {'accounts': accounts}, config['revision'])
+                session.pop('pmp_binding', None)
+            else:
+                raise ValueError('Неизвестная привязка')
+            self.bindings(user, project, session)
+        elif action in {'pmp', 'pmp_home', 'pmp_accounts', 'pmp_projects'}:
             for key in ('wizard', 'member_input', 'member_remove', 'delete_confirmation'):
                 session.pop(key, None)
             session['mode'] = None
@@ -178,6 +244,9 @@ class PostmypostMenus:
                 accounts = [row for row in choice['items'] if account_key(row) in selected]
                 if len(accounts) != len(selected):
                     raise ValueError('Список соцсетей изменился. Выберите заново')
+                if config.get('credential_owner') == user:
+                    old = {account_key(row): row.get('plan_platforms', []) for row in config.get('accounts', [])}
+                    accounts = [{**row, 'plan_platforms': old.get(account_key(row), [])} for row in accounts]
                 self.store.save_pmp_connection(project['id'], user, self.admins,
                     {'credential_owner': user, 'accounts': accounts, 'remote_project': None}, config['revision'], choice['credential_revision'])
                 self.show(user, project)

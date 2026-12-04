@@ -7,8 +7,9 @@ import httpx
 from docx import Document
 from google.auth.transport.requests import Request
 
-from .core import DEFAULT_COLUMNS, append_materials, assignment_cell, assignment_from_task, table_layout, assignment_index, schedule_field_names
-from .statuses import APPROVED, PLANNED, StatusSheets
+from .core import (DEFAULT_COLUMNS, append_materials, assignment_from_task, table_layout, assignment_index,
+                   schedule_field_names, plan_columns, row_content, column_letter)
+from .statuses import APPROVED, PLANNED, PLAN_READY, StatusSheets
 
 SCOPES = ["https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/spreadsheets"]
 
@@ -53,14 +54,21 @@ class Google(StatusSheets):
         values = rows[row - 1]
         fields = dict(zip(current_headers, list(values) + [""] * len(current_headers)))
         expected = project.get("_expected_fields", {})
-        for key in schedule_field_names(project):
+        for key in schedule_field_names(project, current_headers):
             if "_expected_fields" in project and fields.get(key, "") != expected.get(key, ""):
-                raise ValueError("Дата задания изменилась во время отправки. Откройте дату заново")
-        original = str(values[index]) if len(values) > index else ""
-        description, _ = assignment_cell(original)
+                raise ValueError("Дата или площадка задания изменилась во время отправки. Откройте дату заново")
+        description, existing = row_content(values, current_headers, project)
         if "_expected_assignment" in project and description != project["_expected_assignment"]:
             raise ValueError("Задание в таблице изменилось во время отправки. Откройте дату заново")
-        updated = append_materials(original, url)
+        if columns := plan_columns(current_headers):
+            index = columns["готовая публикация"]
+            original = existing or ""
+            if original and original != url:
+                raise ValueError("У задания уже есть другая ссылка; перезапись запрещена")
+            updated = url
+        else:
+            original = str(values[index]) if len(values) > index else ""
+            updated = append_materials(original, url)
         if updated == original:
             return
         if "_sheet_id" in project:
@@ -70,7 +78,7 @@ class Google(StatusSheets):
                 "rows": [{"values": [{"userEnteredValue": {"stringValue": updated}}]}], "fields": "userEnteredValue"}}]})
             return
         sheet = "'" + project["worksheet"].replace("'", "''") + "'"
-        cell = quote(f"{sheet}!{chr(65 + index)}{row}", safe="")
+        cell = quote(f"{sheet}!{column_letter(index + 1)}{row}", safe="")
         self.request("PUT", f"sheets/v4/spreadsheets/{project['spreadsheet_id']}/values/{cell}",
                      params={"valueInputOption": "RAW"}, json={"values": [[updated]]})
 
@@ -198,9 +206,9 @@ def publish(google, store, key, project, task):
         raise ValueError("Строка задания изменилась. Откройте дату заново")
     current = dict(zip(headers, rows[row - 1] + [""] * len(headers)))
     expected = task["fields"]
-    current_description, existing = assignment_cell(rows[row - 1][index] if len(rows[row - 1]) > index else "")
+    current_description, existing = row_content(rows[row - 1], headers, project)
     if (current_description != project["_expected_assignment"] or
-        any(current.get(key, "") != expected.get(key, "") for key in schedule_field_names(project))):
+        any(current.get(key, "") != expected.get(key, "") for key in schedule_field_names(project, headers))):
         raise ValueError("Задание в таблице изменилось. Откройте список дат заново")
     url = f"https://drive.google.com/drive/folders/{draft['folder']}" if draft["folder"] else None
     if existing and existing != url:
@@ -208,7 +216,10 @@ def publish(google, store, key, project, task):
     if draft["published"] and not draft.get("dirty"):
         google.share(draft["folder"])
         google.set_link(project, row, headers, url)
-        google.set_status(project, task, APPROVED if str(rows[row - 1][0]) == APPROVED else PLANNED, url)
+        columns = plan_columns(headers)
+        approved = (current.get(headers[columns["статус"]]) == PLAN_READY if columns
+                    else str(rows[row - 1][0]) == APPROVED)
+        google.set_status(project, task, APPROVED if approved else PLANNED, url)
         return url
     if not draft["folder"] or not google.exists(draft["folder"]):
         draft["parent"] = draft.get("parent") or google.project_folder(store, project)

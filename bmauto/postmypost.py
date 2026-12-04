@@ -13,9 +13,53 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from .core import parse_time
+from .core import parse_time, plan_columns, plan_field
 
 BASE = 'https://api.postmypost.io/v4.1'
+PLAN_PLATFORMS = ('Instagram', 'Telegram', 'ВКонтакте', 'ВКонтакте ВЕ', 'Вконтакте ОА')
+
+
+def platform_words(value):
+    return ' '.join(re.findall(r'[a-zа-яё0-9]+', str(value).casefold()))
+
+
+def platform_family(label):
+    value = platform_words(label)
+    if value in {'vk', 'vkontakte', 'вк', 'вконтакте ве', 'вконтакте оа'}:
+        return 'вконтакте'
+    return {'tg': 'telegram', 'телеграм': 'telegram', 'inst': 'instagram',
+            'инстаграм': 'instagram'}.get(value, value)
+
+
+def account_family(item):
+    return platform_family(item.get('channel') or item.get('name', '').split(' · ', 1)[0])
+
+
+def plan_accounts(task, accounts):
+    if not plan_columns(task.get('fields', {})):
+        return accounts
+    label = plan_field(task, 'площадка')
+    target = platform_words(label)
+    if target not in {platform_words(value) for value in PLAN_PLATFORMS}:
+        raise PostmypostError('Выберите площадку из списка в таблице и откройте задание заново.')
+    compatible = [item for item in accounts if account_family(item) == platform_family(target)]
+    bindings = [item for item in compatible if target in item.get('plan_platforms', [])]
+    if len(bindings) == 1:
+        return bindings
+    if bindings:
+        raise PostmypostError(f'У площадки «{label}» несколько привязок. Выберите один аккаунт.')
+    matches = []
+    for item in compatible:
+        if item.get('plan_platforms'):
+            continue
+        _, _, title = item.get('name', '').partition(' · ')
+        name = platform_words(title.split(' · ', 1)[0])
+        alias = name if name in {'вконтакте ве', 'вконтакте оа'} else account_family(item)
+        if alias == target:
+            matches.append(item)
+    if len(matches) != 1:
+        raise PostmypostError(f'Для площадки «{label}» укажите один аккаунт в «Соцсети проекта» → «Привязки таблицы».')
+    return matches
 
 
 class RequestBudget:
@@ -227,7 +271,10 @@ class PostmypostScheduler:
         return [config.get('revision', 0), owner, credential.get('revision', 0)]
 
     def signature(self, project, task):
-        return [task['day'], task.get('time', ''), *self.settings_stamp(project)]
+        signature = [task['day'], task.get('time', ''), *self.settings_stamp(project)]
+        if plan_columns(task.get('fields', {})):
+            signature.append(platform_words(plan_field(task, 'площадка')))
+        return signature
 
     def schedule(self, project, task, key, draft, validate):
         config = self.store.pmp_connection(project['id'])
@@ -244,7 +291,7 @@ class PostmypostScheduler:
             validate()
         protected_validate()
         groups = {}
-        for item in config['accounts']:
+        for item in plan_accounts(task, config['accounts']):
             group = item.get('remote_project', config.get('remote_project'))
             if type(group) is not int or group <= 0:
                 raise PostmypostError('Выберите соцсети проекта заново.')

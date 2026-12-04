@@ -11,6 +11,25 @@ DEFAULT_COLUMNS = {"date_column": "Дата", "weekday_column": "День нед
 HEADER_ROW = 2
 MATERIALS_MARKER = "Готовые материалы:"
 MATERIALS_FOOTER = re.compile(r"(?s)^(?:(.*)\n\n)?Готовые материалы:\n(https://drive\.google\.com/drive/folders/[A-Za-z0-9_-]+)\s*$")
+PLAN_COLUMNS = ("дата", "день", "площадка", "формат", "тема", "статус", "материалы", "готовая публикация")
+
+
+def plan_columns(headers):
+    indices = {header.casefold(): index for index, header in enumerate(headers)}
+    return indices if all(name in indices for name in PLAN_COLUMNS) else None
+
+
+def plan_field(task, name):
+    return next((value for key, value in task["fields"].items() if key.casefold() == name), "")
+
+
+def row_content(row, headers, project):
+    columns = plan_columns(headers)
+    if columns:
+        cells = list(row) + [""] * len(headers)
+        return cells[columns["тема"]], cells[columns["готовая публикация"]] or None
+    index = assignment_index(headers, project)
+    return assignment_cell(row[index] if len(row) > index else "")
 
 
 def assignment_cell(value):
@@ -31,7 +50,11 @@ def assignment_from_task(task):
 def task_context(task):
     clock = task.get("time", task.get("fields", {}).get("Время", ""))
     clock_line = f"\nВремя: {clock}" if clock else ""
-    return f"Дата: {task['day']}{clock_line}\nДень недели: {task['weekday']}\nЗадание: {assignment_from_task(task)}"
+    details = ""
+    if plan_columns(task["fields"]):
+        details = "".join(f"\n{label}: {value}" for label in ("Площадка", "Формат", "Комментарий", "Материалы")
+                          if (value := plan_field(task, label.casefold())))
+    return f"Дата: {task['day']}{clock_line}\nДень недели: {task['weekday']}\nЗадание: {assignment_from_task(task)}{details}"
 
 
 def append_materials(value, url):
@@ -104,15 +127,18 @@ def table_layout(rows, project=None):
         headers = [str(x).strip() if x is not None else "" for x in rows[number - 1]]
         while headers and not headers[-1]:
             headers.pop()
-        if not required.issubset(headers):
+        plan = plan_columns(headers)
+        if not required.issubset(headers) and not plan:
             continue
-        if len(headers) != len(set(headers)) or "" in headers:
+        if len(headers) != len(plan if plan else set(headers)) or "" in headers:
             raise ValueError("Заголовки таблицы должны быть непустыми и уникальными")
         return number, headers
     raise ValueError("Не найдены заголовки «Дата» и «День недели» во второй или третьей строке")
 
 
 def assignment_index(headers, project=None):
+    if columns := plan_columns(headers):
+        return columns["тема"]
     project = {**DEFAULT_COLUMNS, **(project or {})}
     time_column = project["time_column"]
     if time_column in headers:
@@ -124,8 +150,11 @@ def assignment_index(headers, project=None):
     return index
 
 
-def schedule_field_names(project):
+def schedule_field_names(project, headers=()):
     project = {**DEFAULT_COLUMNS, **project}
+    if columns := plan_columns(headers):
+        return tuple(headers[columns[key]] if key in columns else key
+                     for key in ("дата", "день", "площадка", "формат", "время"))
     return tuple(project[key] for key in ("date_column", "time_column", "weekday_column"))
 
 
@@ -139,24 +168,29 @@ def tasks_from_rows(rows, project, today):
         return []
     header_row, headers = table_layout(rows, project)
     index = assignment_index(headers, project)
+    columns = plan_columns(headers)
+    date_column, weekday_column = ((headers[columns["дата"]], headers[columns["день"]]) if columns
+                                    else (project["date_column"], project["weekday_column"]))
+    time_column = headers[columns["время"]] if columns and "время" in columns else project["time_column"]
     result = []
     for number, row in enumerate(rows[header_row:], header_row + 1):
         fields = dict(zip(headers, [str(x) for x in row] + [""] * (len(headers) - len(row))))
-        value = fields[project["date_column"]].strip()
+        value = fields[date_column].strip()
         if not value:
             continue
         try:
             day = parse_date(value)
         except ValueError as exc:
             raise ValueError(f"Строка {number}: {exc}") from exc
-        if day > today or (day == today and project["time_column"] in headers):
+        if day > today or (day == today and (columns or time_column in headers)):
             if len(headers) <= index:
                 raise ValueError("Не найдена колонка задания после дня недели")
-            description, material_url = assignment_cell(row[index] if len(row) > index else "")
+            description, material_url = row_content(row, headers, project)
             if not description.strip():
                 continue
-            result.append(Task(number, day, fields[project["weekday_column"]], fields, header_row, description, material_url,
-                               str(row[0]) if row else "", fields.get(project["time_column"], "").strip()))
+            status = fields[headers[columns["статус"]]] if columns else str(row[0])
+            result.append(Task(number, day, fields[weekday_column], fields, header_row, description, material_url,
+                               status, fields.get(time_column, "").strip()))
     return sorted(result, key=lambda t: (t.day, time_sort_key(t.time), t.row))
 
 
