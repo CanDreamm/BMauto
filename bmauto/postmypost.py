@@ -6,7 +6,7 @@ import re
 import time
 import threading
 from collections import defaultdict, deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -209,6 +209,15 @@ class Postmypost:
     def status(self, ident):
         return self.request('GET', '/publications/' + str(int(ident)))
 
+    def publication_analytics(self, project_id, account_id, publication_id, published_on):
+        data = self.list_all('/analytics/publications', project_id=project_id, account_id=account_id,
+                             date_from=(published_on - timedelta(days=1)).isoformat(),
+                             date_to=(published_on + timedelta(days=1)).isoformat())
+        matches = [item for item in data if str(item.get('id')) == str(publication_id)]
+        if len(matches) == 1 and isinstance(matches[0].get('analytics'), dict):
+            return matches[0]['analytics']
+        return {}
+
 
 def publication_at(task, now=None):
     clock = str(task.get('time') or task.get('fields', {}).get('Время') or '').strip()
@@ -366,6 +375,14 @@ class PostmypostScheduler:
             job = {'remote_project': config['remote_project'], 'fingerprint': fingerprint,
                    'id': None if was_deleted else remote_id, 'state': 'sending', 'payload': payload,
                    'previous_ids': [*(before.get('previous_ids', []) if before else []), *([remote_id] if was_deleted else [])]}
+            if plan_columns(task.get('fields', {})) and task.get('material_url') and 'sheet_id' in task:
+                job['statistics'] = {
+                    'book': task['source_spreadsheet_id'], 'sheet_id': task['sheet_id'],
+                    'day': task['day'], 'time': task['time'], 'platform': plan_field(task, 'площадка'),
+                    'topic': plan_field(task, 'тема'), 'url': task['material_url'],
+                    'credential_owner': config['credential_owner'],
+                    'next_check': datetime.fromisoformat(at).timestamp(),
+                }
             self.store.claim_pmp_job(key, project['id'], before, job, config['revision'], config['credential_revision'])
             try:
                 result = api.update(job['id'], payload) if job['id'] else api.create(payload)

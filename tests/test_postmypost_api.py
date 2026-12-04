@@ -1,5 +1,6 @@
 import json
 from copy import deepcopy
+from datetime import date
 
 import httpx
 import pytest
@@ -44,6 +45,22 @@ def test_paginated_lists_use_bearer_and_retrieve_all_pages():
     assert [item['id'] for item in api.projects()] == [1, 2]
     assert len(calls) == 2
     api.close()
+
+
+def test_analytics_matches_postmypost_id_only_in_the_selected_account():
+    def handler(request):
+        assert request.url.path == '/v4.1/analytics/publications'
+        params = request.url.params
+        assert (params['project_id'], params['account_id']) == ('10', '21')
+        assert (params['date_from'], params['date_to']) == ('2026-12-03', '2026-12-05')
+        row = ({'id': '92', 'external_id': '91', 'analytics': {'views': 900}} if params['page'] == '1'
+               else {'id': '91', 'external_id': '123', 'analytics': {'views': 10, 'likes': 0, 'shares': 1}})
+        return httpx.Response(200, json={'data': [row], 'pages': {'total_pages': 2}})
+    api = Postmypost('private-token', http=httpx.Client(transport=httpx.MockTransport(handler)), budget=False)
+    try:
+        assert api.publication_analytics(10, 21, 91, date(2026, 12, 4)) == {'views': 10, 'likes': 0, 'shares': 1}
+    finally:
+        api.close()
 
 
 def test_upload_isolated_storage_auth_uses_key_value_fields_and_waits_for_file(tmp_path):

@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from bmauto.google import Google
+from bmauto.statistics import DAY, HOUR, refresh_statistics
 from bmauto.postmypost import PostmypostError, plan_accounts
 from bmauto.statuses import PLAN_CHANGES, PLAN_READY, PLAN_REVIEW, StatusSheets
 from postmypost_fakes import connect_postmypost
@@ -19,11 +20,12 @@ class PlanGoogle(FakeGoogle):
     set_link = Google.set_link
     set_status = StatusSheets.set_status
     validate_task = StatusSheets.validate_task
+    write_plan_statistics = Google.write_plan_statistics
 
     def __init__(self):
         super().__init__()
         day = datetime.now(ZoneInfo("Europe/Moscow")).date() + timedelta(days=2)
-        self.table = [["ПЛАН ПУБЛИКАЦИЙ"], HEADERS,
+        self.table = [["ПЛАН ПУБЛИКАЦИЙ"], HEADERS.copy(),
                       [day.strftime("%d.%m.%Y"), "Чт", "13:45", "✈️ Telegram", "📝 Пост",
                        "Тема публикации", PLAN_CHANGES, "Исходники", "", "Комментарий"]]
 
@@ -35,14 +37,22 @@ class PlanGoogle(FakeGoogle):
         return self.table
 
     def request(self, method, path, **kwargs):
+        if method == "GET":
+            return {"sheets": [{"properties": {"sheetId": SHEET_ID, "gridProperties": {"columnCount": 13}}}]}
         assert method == "POST" and path.endswith(":batchUpdate")
         for request in kwargs["json"]["requests"]:
+            if "appendDimension" in request:
+                assert request["appendDimension"] == {"sheetId": SHEET_ID, "dimension": "COLUMNS", "length": 1}
+                continue
             update = request["updateCells"]
-            cell = update["range"]
-            assert cell["sheetId"] == SHEET_ID
             assert update["fields"] == "userEnteredValue"
-            self.table[cell["startRowIndex"]][cell["startColumnIndex"]] = (
-                update["rows"][0]["values"][0]["userEnteredValue"]["stringValue"])
+            cell = update.get("start") or update["range"]
+            assert cell["sheetId"] == SHEET_ID
+            row = self.table[cell.get("rowIndex", cell.get("startRowIndex"))]
+            col = cell.get("columnIndex", cell.get("startColumnIndex"))
+            row.extend([""] * (col + 1 - len(row)))
+            value = update["rows"][0]["values"][0]["userEnteredValue"]
+            row[col] = next(iter(value.values()))
         return {}
 
 
@@ -115,3 +125,33 @@ def test_binding_menu_accepts_only_accounts_of_the_selected_platform(ready, proj
     accounts = bot.store.pmp_connection(project["id"])["accounts"]
     assert accounts[0]["plan_platforms"] == ["вконтакте ве"]
     assert not accounts[1]["plan_platforms"]
+
+
+def test_statistics_follow_the_original_row_after_a_move_and_refresh(ready, project):
+    bot, chat, api = ready
+    chat.send("approve")
+    key, _ = bot.draft_for(bot.store.session(1), project)
+    job = bot.store.pmp_job(key)
+    scheduled = job["statistics"]["next_check"]
+    api.publication_analytics = lambda *_: pytest.fail("A queued post has no analytics")
+    class ProjectGoogle:
+        def for_project(self, selected):
+            assert selected["id"] == project["id"]
+            return bot.google
+    google = ProjectGoogle()
+    refresh_statistics(bot.store, google, bot.allowed, scheduled, api.factory)
+    assert bot.store.pmp_job(key)["statistics"]["next_check"] == scheduled + HOUR
+    assert bot.google.table[1] == HEADERS
+    api.records[job["id"]]["publication_status"] = 1
+    api.publication_analytics = lambda *_: {"views": 120, "likes": 0.0, "shares": 3}
+    original = bot.google.table[2]
+    bot.google.table[2:2] = [["", "", "", "", "", "Примечание"]]
+    refresh_statistics(bot.store, google, bot.allowed, scheduled + HOUR, api.factory)
+    assert bot.google.table[1][10:] == ["Просмотры", "Лайки", "Комментарии", "Репосты"]
+    assert bot.google.table[2] == ["", "", "", "", "", "Примечание"]
+    assert original[10:] == [120, 0, "", 3]
+    assert bot.store.pmp_job(key)["statistics"]["next_check"] == scheduled + HOUR + DAY
+    api.publication_analytics = lambda *_: {"views": 151, "comments": 7}
+    refresh_statistics(bot.store, google, bot.allowed, scheduled + HOUR + DAY, api.factory)
+    assert original[10:] == [151, 0, 7, 3]
+    assert bot.store.pmp_job(key)["statistics"]["next_check"] == scheduled + HOUR + DAY * 2

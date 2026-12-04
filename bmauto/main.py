@@ -4,6 +4,7 @@ import os
 import time
 from datetime import datetime
 from pathlib import Path
+from threading import Thread
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
@@ -20,6 +21,7 @@ from .vk import VK, back_footer, photo_format, photo_identity, photo_size
 from .statuses import APPROVED, COLORS, PLANNED, PUBLISHED, PLAN_READY, PLAN_REVIEW, PLAN_CHANGES, StatusSheets
 from .postmypost import PostmypostScheduler
 from .postmypost_menus import PostmypostMenus, SCREENS as PMP_SCREENS
+from .statistics import statistics_loop
 
 DATE_PAGE_SIZE = 8
 DATE_COLUMN_SIZE = 4
@@ -541,6 +543,7 @@ def main():
     connections = connections_from_env(store)
     bot = Bot(config, store, vk, ProjectGoogle(connections), GenAPI(),
               {int(x.strip()) for x in os.environ["VK_ALLOWED_USERS"].split(",") if x.strip()}, connections)
+    Thread(target=statistics_loop, args=(store.root, bot.allowed), daemon=True).start()
     vk.run(bot.handle, maintenance=bot.refresh_statuses)
 
 

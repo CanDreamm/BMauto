@@ -8,7 +8,7 @@ from docx import Document
 from google.auth.transport.requests import Request
 
 from .core import (DEFAULT_COLUMNS, append_materials, assignment_from_task, table_layout, assignment_index,
-                   schedule_field_names, plan_columns, row_content, column_letter)
+                   schedule_field_names, plan_columns, row_content, column_letter, parse_date, parse_time)
 from .statuses import APPROVED, PLANNED, PLAN_READY, StatusSheets
 
 SCOPES = ["https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/spreadsheets"]
@@ -85,6 +85,61 @@ class Google(StatusSheets):
     def worksheets(self, project):
         result = self.request("GET", f"sheets/v4/spreadsheets/{project['spreadsheet_id']}", params={"fields": "sheets(properties(sheetId,title))"})
         return [sheet["properties"] for sheet in result.get("sheets", [])]
+
+    def write_plan_statistics(self, project, source, metrics):
+        sheet_id = source["sheet_id"]
+        rows = self.rows({**project, "_sheet_id": sheet_id})
+        header, headers = table_layout(rows, project)
+        columns = plan_columns(headers)
+        if not columns or "время" not in columns:
+            return False
+        matching = []
+        for index, row in enumerate(rows[header:], header):
+            cells = list(row) + [""] * len(headers)
+            if (cells[columns["готовая публикация"]] != source["url"]
+                    or cells[columns["тема"]] != source["topic"]
+                    or cells[columns["площадка"]] != source["platform"]):
+                continue
+            try:
+                date_matches = parse_date(str(cells[columns["дата"]])).isoformat() == source["day"]
+                time_matches = parse_time(cells[columns["время"]]) == parse_time(source["time"])
+            except ValueError:
+                continue
+            if date_matches and time_matches:
+                matching.append((index, cells))
+        if len(matching) != 1:
+            return False
+        row, cells = matching[0]
+        requests = []
+
+        def set_cell(index, col, value):
+            return {"updateCells": {"start": {"sheetId": sheet_id, "rowIndex": index, "columnIndex": col},
+                                    "rows": [{"values": [{"userEnteredValue": value}]}],
+                                    "fields": "userEnteredValue"}}
+
+        missing = [label for label in metrics if label.casefold() not in columns]
+        if missing:
+            if any(any(cells[len(headers):]) for cells in rows):
+                return False
+            metadata = self.request("GET", f"sheets/v4/spreadsheets/{source['book']}",
+                                    params={"fields": "sheets(properties(sheetId,gridProperties(columnCount)))"})
+            grid = next((sheet["properties"]["gridProperties"]["columnCount"] for sheet in metadata["sheets"]
+                         if sheet["properties"]["sheetId"] == sheet_id), None)
+            if grid is None:
+                return False
+            extra = len(headers) + len(missing) - grid
+            if extra > 0:
+                requests.append({"appendDimension": {"sheetId": sheet_id, "dimension": "COLUMNS", "length": extra}})
+            for col, label in enumerate(missing, len(headers)):
+                columns[label.casefold()] = col
+                requests.append(set_cell(header - 1, col, {"stringValue": label}))
+        for label, value in metrics.items():
+            col = columns[label.casefold()]
+            if value is not None and (col >= len(cells) or str(cells[col]) != str(value)):
+                requests.append(set_cell(row, col, {"numberValue": value}))
+        if requests:
+            self.request("POST", f"sheets/v4/spreadsheets/{source['book']}:batchUpdate", json={"requests": requests})
+        return True
 
     def new_id(self):
         return self.request("GET", "drive/v3/files/generateIds", params={"count": 1})["ids"][0]

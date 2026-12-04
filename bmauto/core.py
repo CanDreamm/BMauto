@@ -343,6 +343,19 @@ class Store:
         with self.db:
             self.db.execute("UPDATE pmp_jobs SET body=? WHERE key=? AND project_id=?", (json.dumps(job), key, project_id))
 
+    def due_pmp_statistics(self, now):
+        return [(key, project, json.loads(body)) for key, project, body in self.db.execute(
+            """SELECT key, project_id, body FROM pmp_jobs
+               WHERE json_extract(body, '$.state') IN ('scheduled', 'checking')
+                 AND json_extract(body, '$.id') IS NOT NULL
+                 AND json_extract(body, '$.statistics.next_check') <= ?
+               ORDER BY json_extract(body, '$.statistics.next_check') LIMIT 20""", (now,))]
+
+    def defer_pmp_statistics(self, key, before, next_check):
+        with self.db:
+            self.db.execute("""UPDATE pmp_jobs SET body=json_set(body, '$.statistics.next_check', ?)
+                               WHERE key=? AND json(body)=json(?)""", (next_check, key, json.dumps(before)))
+
     def monitor_token(self, user, admins=(), rotate=False):
         if not isinstance(user, int) or user <= 0 or not self.can_enter(user, admins):
             raise ValueError("Нет доступных проектов")
