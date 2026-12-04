@@ -7,7 +7,9 @@ from pathlib import Path
 from threading import Thread
 from zoneinfo import ZoneInfo
 
+import httpx
 from dotenv import load_dotenv
+from google.auth.exceptions import RefreshError
 
 from .core import DEFAULT_COLUMNS, Store, assignment_from_task, plan_columns, plan_field, task_context
 from .calendar import load_tasks
@@ -86,6 +88,15 @@ class Bot:
                     session["dates_error"] = "\n".join(warnings)
             except ValueError as exc:
                 session["dates_error"] = str(exc)
+            except RefreshError:
+                session["dates_error"] = "Google отклонил обновление доступа. Переподключите аккаунт через «Настройки» → «Подключить Google»"
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                session["dates_error"] = {
+                    401: "Google отклонил подключение. Переподключите аккаунт через «Настройки» → «Подключить Google»",
+                    403: "Google не разрешил боту прочитать таблицу. Проверьте доступ у подключённого аккаунта и разрешения Google Таблиц",
+                    404: "Google не нашёл таблицу. Проверьте ссылку и доступ у подключённого аккаунта",
+                }.get(status, f"Google Таблицы вернули ошибку HTTP {status}. Проверьте ссылку в настройках проекта")
             except Exception:
                 session["dates_error"] = "Не удалось загрузить даты. Проверьте подключение Google и доступ к таблице в настройках проекта"
         self.store.save_session(user, session)

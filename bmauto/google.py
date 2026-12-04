@@ -1,5 +1,6 @@
 import hashlib
 import io
+import re
 from urllib.parse import quote
 
 import google.auth
@@ -9,7 +10,7 @@ from google.auth.transport.requests import Request
 
 from .core import (DEFAULT_COLUMNS, append_materials, assignment_from_task, table_layout, assignment_index,
                    schedule_field_names, plan_columns, row_content, column_letter, parse_date, parse_time)
-from .statuses import APPROVED, PLANNED, PLAN_READY, StatusSheets
+from .statuses import APPROVED, PLANNED, PLAN_READY, StatusSheets, status_day
 
 SCOPES = ["https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/spreadsheets"]
 
@@ -37,12 +38,44 @@ class Google(StatusSheets):
 
     def rows(self, project):
         if "_sheet_id" in project:
-            result = self.request("POST", f"sheets/v4/spreadsheets/{project['spreadsheet_id']}/values:batchGetByDataFilter",
-                                  json={"dataFilters": [{"gridRange": {"sheetId": project["_sheet_id"]}}], "valueRenderOption": "FORMATTED_VALUE"})
-            ranges = result.get("valueRanges", [])
-            return ranges[0].get("valueRange", {}).get("values", []) if ranges else []
+            grid = {"sheetId": project["_sheet_id"]}
+            rows = self.values_by_grid(project, grid, "FORMATTED_VALUE")
+            return self.expand_plan_dates(project, grid, rows)
         sheet = "'" + project["worksheet"].replace("'", "''") + "'"
         return self.request("GET", f"sheets/v4/spreadsheets/{project['spreadsheet_id']}/values/{quote(sheet, safe='')}").get("values", [])
+
+    def values_by_grid(self, project, grid, render):
+        body = {"dataFilters": [{"gridRange": grid}], "valueRenderOption": render}
+        result = self.request("POST", f"sheets/v4/spreadsheets/{project['spreadsheet_id']}/values:batchGetByDataFilter", json=body)
+        ranges = result.get("valueRanges", [])
+        return ranges[0].get("valueRange", {}).get("values", []) if ranges else []
+
+    def expand_plan_dates(self, project, grid, rows):
+        try:
+            header, headers = table_layout(rows, project)
+        except ValueError:
+            return rows
+        columns = plan_columns(headers)
+        if not columns:
+            return rows
+        column = columns["дата"]
+        abbreviated = [index for index in range(header, len(rows)) if column < len(rows[index])
+                       and re.fullmatch(r"\d{1,2}\.\d{1,2}\.?", str(rows[index][column]).strip())]
+        if not abbreviated:
+            return rows
+        raw_dates = self.values_by_grid(project, {
+            **grid, "startColumnIndex": column, "endColumnIndex": column + 1,
+            "startRowIndex": header, "endRowIndex": len(rows),
+        }, "UNFORMATTED_VALUE")
+        for index in abbreviated:
+            offset = index - header
+            raw = raw_dates[offset][0] if offset < len(raw_dates) and raw_dates[offset] else None
+            if type(raw) in (int, float):
+                day = status_day(raw)
+                shown = tuple(map(int, str(rows[index][column]).strip().strip(".").split(".")))
+                if shown == (day.day, day.month):
+                    rows[index][column] = day.isoformat()
+        return rows
 
     def set_link(self, project, row, headers, url):
         project = {**DEFAULT_COLUMNS, **project}

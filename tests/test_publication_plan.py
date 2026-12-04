@@ -1,8 +1,9 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from bmauto.calendar import load_tasks
 from bmauto.google import Google
 from bmauto.statistics import DAY, HOUR, refresh_statistics
 from bmauto.postmypost import PostmypostError, plan_accounts
@@ -14,6 +15,33 @@ from test_workflow import FakeGoogle
 SHEET_ID = 2017539248
 HEADERS = ["Дата", "День", "время", "Площадка", "Формат", "тема", "статус",
            "материалы", "Готовая публикация", "комментарий"]
+
+
+def test_plan_uses_the_stored_year_when_sheets_displays_only_day_and_month(project):
+    class AbbreviatedGoogle(Google):
+        def worksheets(self, _):
+            return [{"sheetId": SHEET_ID, "title": "План"}]
+
+        def request(self, method, path, *, json):
+            assert method == "POST" and path.endswith(":batchGetByDataFilter")
+            if json["valueRenderOption"] == "FORMATTED_VALUE":
+                rows = [["ПЛАН ПУБЛИКАЦИЙ"], HEADERS, [],
+                        ["06.12", "Вс", "13:45", "✈️ Telegram", "📝 Пост", "Тема"],
+                        ["7.12", "Пн", "14:00", "🔵 ВКонтакте", "📝 Пост", "Тема"]]
+            else:
+                assert json["dataFilters"][0]["gridRange"] == {
+                    "sheetId": SHEET_ID, "startColumnIndex": 0, "endColumnIndex": 1,
+                    "startRowIndex": 2, "endRowIndex": 5,
+                }
+                rows = [[], [46362], [46363]]
+            return {"valueRanges": [{"valueRange": {"values": rows}}]}
+
+    google = AbbreviatedGoogle(None)
+    tasks, warnings = load_tasks(google, project, date(2026, 12, 4))
+    assert not warnings
+    assert [(task["row"], task["day"], task["time"]) for task in tasks] == [
+        (4, "2026-12-06", "13:45"), (5, "2026-12-07", "14:00"),
+    ]
 
 
 class PlanGoogle(FakeGoogle):
